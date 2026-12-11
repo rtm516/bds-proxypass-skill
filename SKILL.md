@@ -17,19 +17,19 @@ Every subcommand takes `--root` (default `<temp dir>/bds-proxypass`, or `$BDS_PR
 
 ## Arguments
 
-The first argument, if given, is the BDS version (e.g. `/bds-proxypass 1.26.70.2`). Default: `1.26.63.1`. "teardown" or "purge" as the argument means skip to Teardown.
+The first argument, if given, is the BDS version (e.g. `/bds-proxypass 1.26.63.1` for an older one). Default: `1.26.70.3`. "teardown" or "purge" as the argument means skip to Teardown.
 
 ## Set up
 
 Downloading BDS means accepting the Minecraft EULA and privacy policy; make sure the user asked for it.
 
 ```bash
-python .claude/skills/bds-proxypass/scripts/bds_proxypass.py setup --version 1.26.63.1
+python .claude/skills/bds-proxypass/scripts/bds_proxypass.py setup --version 1.26.70.3
 ```
 
 | Option | Default | Purpose |
 |---|---|---|
-| `--version` | `1.26.63.1` | BDS version; fills `https://www.minecraft.net/bedrockdedicatedserver/bin-<win\|linux>/bedrock-server-<version>.zip` |
+| `--version` | `1.26.70.3` | BDS version; fills `https://www.minecraft.net/bedrockdedicatedserver/bin-<win\|linux>/bedrock-server-<version>.zip` |
 | `--preview` | off | Download from `bin-<os>-preview` instead |
 | `--root` | `<temp dir>/bds-proxypass` | Where everything lives |
 | `--proxy-port` / `--server-port` | `19122` / `19132` | Port the client joins / port BDS listens on |
@@ -40,8 +40,8 @@ Setup is idempotent: it reuses an existing download, extraction and jar. Each BD
 
 What it configures. Both files are edited in place, key by key; comments and any other settings (including ones you changed by hand, such as `ignored-packets`) are kept across re-runs:
 
-- BDS `server.properties`: `online-mode=false`, `allow-list=false`, `transport`, `server-port` and `server-udp-ports`, `enable-lan-visibility=false`, `gamemode=creative`, `allow-cheats=true`.
-- ProxyPass `config.yml` (seeded from ProxyPass's own default): proxy and destination host/port, `verify-client-authentication: false`, `log-packets: true`, `log-to: file`.
+- BDS `server.properties`: `online-mode=false`, `allow-list=false`, `transport`, `server-port` and `server-udp-ports`, `enable-lan-visibility=false`, `gamemode=creative`, `allow-cheats=true`, `level-name=proxypass-test`.
+- ProxyPass `config.yml`, written fresh on every setup: proxy and destination host/port, `verify-client-authentication: false`, `account.online-mode: false`, `packets.log: file`. Everything else keeps ProxyPass's default. Edits to it survive until the next setup, and ProxyPass rejects any setting it does not recognise.
 
 **Check the codec.** ProxyPass hard-codes one protocol codec. Setup prints it (`codec Bedrock_vNNNN`) and stores it in `env.json`. If it does not match the protocol of the BDS version, the client will fail to join; pick a `--proxypass-build` that matches, or a different BDS version.
 
@@ -59,7 +59,7 @@ python .claude/skills/bds-proxypass/scripts/bds_proxypass.py start-bds
 python .claude/skills/bds-proxypass/scripts/bds_proxypass.py start-proxypass
 ```
 
-Ready when BDS prints `Server started.` and ProxyPass prints `NETHERNET listener started on /0.0.0.0:19122`.
+Ready when BDS prints `Server started.` and ProxyPass prints `NETHERNET listener started on /0.0.0.0:19122`. ProxyPass is started with `nogui`, so it never opens its window: packets go to the log, and the proxy starts on its own rather than waiting to be driven from the UI.
 
 `start-bds` wraps the BDS console: when the first player spawns it sends `op @a` so the tester has operator permissions (offline players have no XUID, so this is not persisted and runs once per server start). Change or disable it with `--on-first-join '<command>'` / `--on-first-join ''`. Lines typed into the tab are passed through to BDS.
 
@@ -69,7 +69,7 @@ The user then joins from a Bedrock client: add a server with this machine's LAN 
 
 - Packet logs: `<root>/proxypass-run/sessions/<player>-<timestamp>/packets.log`, one folder per client session.
 - Dumped registries (block palette, items, etc.): `<root>/proxypass-run/data/`.
-- Noisy packets are excluded via `ignored-packets` in `<root>/proxypass-run/config.yml`; edit and restart ProxyPass to change them.
+- Noisy packets are excluded via `packets.hidden` in `<root>/proxypass-run/config.yml`; edit and restart ProxyPass to change them. `packets.blocked` drops them in both directions instead.
 - BDS console commands have no leading slash, e.g. `summon enderman`, `gamerule domobspawning false`.
 
 Logs reach tens of MB within a minute and individual lines are very long. Search with Grep (use `-o` to print only the match) for the packet or field of interest rather than reading the file. Block IDs appear as hashed runtime IDs because ProxyPass has no block palette loaded.

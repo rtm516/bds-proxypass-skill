@@ -38,7 +38,7 @@ Use `.claude/skills/bds-proxypass` inside a project to scope it to that project.
 capture Bedrock packets, or invoke it directly:
 
 ```
-/bds-proxypass 1.26.63.1
+/bds-proxypass 1.26.70.3
 ```
 
 The script has no dependency on the skill wrapper, so it can also be run directly.
@@ -46,7 +46,7 @@ The script has no dependency on the skill wrapper, so it can also be run directl
 ## Usage
 
 ```bash
-python scripts/bds_proxypass.py setup --version 1.26.63.1
+python scripts/bds_proxypass.py setup --version 1.26.70.3
 ```
 
 Then start each server in its own terminal, BDS first:
@@ -60,7 +60,8 @@ python scripts/bds_proxypass.py start-proxypass
 ```
 
 They are ready when BDS prints `Server started.` and ProxyPass prints
-`NETHERNET listener started on /0.0.0.0:19122`. In the Bedrock client, add a server pointing at this
+`NETHERNET listener started on /0.0.0.0:19122`. ProxyPass runs with `nogui`, so it never opens its
+window and starts proxying on its own. In the Bedrock client, add a server pointing at this
 machine (`127.0.0.1`, or the LAN IP from another device) on port **19122** — the proxy, not BDS on
 19132. The first player to spawn is opped automatically.
 
@@ -79,16 +80,16 @@ python scripts/bds_proxypass.py teardown
 
 | Option | Default | Purpose |
 |---|---|---|
-| `--version` | `1.26.63.1` | BDS version to download |
+| `--version` | `1.26.70.3` | BDS version to download |
 | `--preview` | off | Use the preview channel |
 | `--root` | `<temp dir>/bds-proxypass` | Where the environment lives; `$BDS_PROXYPASS_ROOT` also sets it |
 | `--proxy-port` / `--server-port` | `19122` / `19132` | Port the client joins / port BDS listens on |
 | `--proxypass-build` | `latest` | ProxyPass release to download, by build number |
 | `--java-home` | auto (matches the jar) | JDK used to run ProxyPass |
 
-Setup is idempotent: an existing download, extraction and jar are reused, and `server.properties`
-and `config.yml` are patched key by key, so comments and your own edits survive a re-run. Nothing is
-written into this repository.
+Setup is idempotent: an existing download, extraction and jar are reused, and `server.properties` is
+patched key by key so your own edits there survive. `config.yml` is written fresh each run, holding
+only what this environment needs. Nothing is written into this repository.
 
 ## Reading the captures
 
@@ -97,8 +98,8 @@ tens of megabytes within a minute and individual lines are very long, so grep fo
 field you care about (`grep -o` to print just the match) rather than opening the file.
 
 Block IDs appear as hashed runtime IDs, because ProxyPass has no block palette loaded; the registries
-dumped to `<root>/proxypass-run/data/` resolve them. To quieten the log, edit `ignored-packets` in
-`<root>/proxypass-run/config.yml` and restart ProxyPass.
+dumped to `<root>/proxypass-run/data/` resolve them. To quieten the log, edit `packets.hidden` in `<root>/proxypass-run/config.yml` and restart ProxyPass.
+Setup writes that file fresh each time it runs, so changes to it last until the next setup.
 
 ## Gotchas
 

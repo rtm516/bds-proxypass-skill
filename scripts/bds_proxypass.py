@@ -19,15 +19,37 @@ WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if WINDOWS else ""
 MARKER = ".bds-proxypass-env"
 DOWNLOADS = "downloads"
+ENV_FILE = "env.json"
+# What the start commands need back out of it; an environment from an older setup may not have it.
+REQUIRED_ENV = ("bdsDir", "javaHome", "proxyJar", "proxyRunDir")
 
 # Each server is tracked under its name and, before teardown kills that pid, checked against the
-# executable here, so a stale pid file cannot take an unrelated process with it.
+# executable here, so a stale pid file cannot take an unrelated process with it. Base names only:
+# the launchers add EXE_SUFFIX and the teardown check matches on the prefix.
 BDS, PROXYPASS = "bds", "proxypass"
 EXECUTABLE = {BDS: "bedrock_server", PROXYPASS: "java"}
 BDS_EXE = EXECUTABLE[BDS] + EXE_SUFFIX
 
 DOWNLOAD_BASE = "https://www.minecraft.net/bedrockdedicatedserver"
 MAIN_CLASS = "org/cloudburstmc/proxypass/ProxyPass.class"
+# Only what this environment depends on; every other setting keeps the default ProxyPass gives it.
+# ProxyPass refuses to start on a setting it does not recognise, and rewrites the file when it saves.
+CONFIG_TEMPLATE = """# Written by the bds-proxypass skill, fresh on every setup, so changes here are
+# not kept. Edit it between setups to change what ProxyPass logs, then restart ProxyPass.
+transport: nethernet
+proxy:
+  host: 0.0.0.0
+  port: {proxy_port}
+destination:
+  host: 127.0.0.1
+  port: {server_port}
+nethernet:
+  verify-client-authentication: false
+account:
+  online-mode: false
+packets:
+  log: file
+"""
 PROXYPASS_API = "https://api.github.com/repos/CloudburstMC/ProxyPass/releases/latest"
 PROXYPASS_JAR = "https://github.com/CloudburstMC/ProxyPass/releases/download/{build}/ProxyPass.jar"
 # minecraft.net rejects requests without a browser-like user agent.
@@ -43,10 +65,14 @@ def root_of(args):
 
 
 def load_env(root):
-    env_file = root / "env.json"
+    env_file = root / ENV_FILE
     if not env_file.exists():
-        sys.exit(f"No env.json in {root}; run setup first")
-    return json.loads(env_file.read_text())
+        sys.exit(f"No {ENV_FILE} in {root}; run setup first")
+    env = json.loads(env_file.read_text())
+    missing = [key for key in REQUIRED_ENV if key not in env]
+    if missing:
+        sys.exit(f"{env_file} is missing {', '.join(missing)}; run setup again")
+    return env
 
 
 def java_major(home):
@@ -62,9 +88,9 @@ def java_bin(home):
     return Path(home) / "bin" / (EXECUTABLE[PROXYPASS] + EXE_SUFFIX)
 
 
-def find_jdks(extra=None):
+def find_jdks():
     """Maps each installed JDK home to its major version."""
-    candidates = [extra, os.environ.get("JAVA_HOME")]
+    candidates = [os.environ.get("JAVA_HOME")]
     if WINDOWS:
         bases = [r"C:\Program Files\Eclipse Adoptium", r"C:\Program Files\Java",
                  r"C:\Program Files\Microsoft", str(Path.home() / ".jdks")]
@@ -90,18 +116,32 @@ def pick_runtime_jdk(jdks, minimum):
     return sorted(usable, key=lambda home: (jdks[home] != minimum, -jdks[home]))[0] if usable else None
 
 
+def resolve_jdk(explicit, minimum, build):
+    """The JDK to run ProxyPass with: the one named, or the best installed one that is new enough."""
+    if explicit:
+        home = str(Path(explicit).resolve())
+        major = java_major(home) if java_bin(home).exists() else 0
+        if major < minimum:
+            found = f"JDK {major}" if major else "not a JDK"
+            sys.exit(f"--java-home {home} is {found}; ProxyPass build {build} needs JDK {minimum}+")
+        return home, major
+    jdks = find_jdks()
+    home = pick_runtime_jdk(jdks, minimum)
+    if not home:
+        sys.exit(f"ProxyPass build {build} needs JDK {minimum}+ and none was found; install it or pass --java-home")
+    return home, jdks[home]
+
+
 def download(url, dest):
     part = dest.with_name(dest.name + ".part")
     print(f"Downloading {url}")
-    curl = shutil.which("curl")
-    if curl:
-        result = subprocess.run([curl, "-sS", "-L", "--fail", "-A", USER_AGENT, "-o", str(part), url])
-        if result.returncode != 0:
-            sys.exit(f"Download failed (exit {result.returncode}): {url}")
-    else:
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
         with urllib.request.urlopen(request) as response, open(part, "wb") as out:
             shutil.copyfileobj(response, out)
+    except Exception as error:
+        part.unlink(missing_ok=True)
+        sys.exit(f"Download failed ({error}): {url}")
     part.replace(dest)
 
 
@@ -116,8 +156,12 @@ def latest_proxypass_build():
 
 
 def jar_resource(jar, name):
-    with zipfile.ZipFile(jar) as archive:
-        return archive.read(name)
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            return archive.read(name)
+    except KeyError:
+        sys.exit(f"{jar.name} has no {name}; this ProxyPass build is not laid out as expected, "
+                 f"try --proxypass-build with an earlier release")
 
 
 def jar_built_against(jar):
@@ -140,36 +184,13 @@ def patch_properties(path, settings):
     path.write_text(text, encoding="utf-8", newline="")
 
 
-def patch_yaml(path, settings):
-    """Sets scalar keys in place, keeping comments. Each setting is (section or None, key, value)."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    for section, key, value in settings:
-        start, end, indent = 0, len(lines), ""
-        if section:
-            header = next((i for i, line in enumerate(lines) if re.match(rf"{re.escape(section)}:\s*(#.*)?$", line)), None)
-            if header is None:
-                lines += [f"{section}:"]
-                header = len(lines) - 1
-            start = end = header + 1
-            while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
-                end += 1
-            indent = "  "
-        pattern = re.compile((r"[ \t]+" if section else "") + re.escape(key) + ":")
-        entry = f"{indent}{key}: {value}"
-        for i in range(start, end):
-            if pattern.match(lines[i]):
-                lines[i] = entry
-                break
-        else:
-            lines.insert(start if section else len(lines), entry)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
-
-
 def setup_bds(args, root, downloads):
     """Downloads, extracts and configures BDS. Returns its share of env.json."""
     platform = "win" if WINDOWS else "linux"
-    bds_dir = root / f"bds-{platform}-{args.version}"
-    channel = f"bin-{platform}" + ("-preview" if args.preview else "")
+    # The channel names the directory too, so a preview build cannot land on top of a release one.
+    flavour = f"{platform}-preview" if args.preview else platform
+    bds_dir = root / f"bds-{flavour}-{args.version}"
+    channel = f"bin-{flavour}"
     zip_name = f"bedrock-server-{args.version}.zip"
     zip_path = downloads / f"{channel}-{zip_name}"
     if not zip_path.exists():
@@ -187,7 +208,6 @@ def setup_bds(args, root, downloads):
         "allow-list": "false",
         "transport": "nethernet",
         "server-port": args.server_port,
-        "server-portv6": args.server_port + 1,
         "server-udp-ports": args.server_port,
         "enable-lan-visibility": "false",
         "gamemode": "creative",
@@ -206,33 +226,19 @@ def setup_proxypass(args, downloads, run_dir):
         download(PROXYPASS_JAR.format(build=build), jar)
     codec, needed = jar_built_against(jar)
 
-    jdks = find_jdks(args.java_home)
-    java_home = str(Path(args.java_home).resolve()) if args.java_home else pick_runtime_jdk(jdks, needed)
-    if not java_home or jdks.get(java_home, 0) < needed:
-        sys.exit(f"ProxyPass build {build} needs JDK {needed}+ and none was found; install it or pass --java-home")
-    print(f"Using JDK {jdks[java_home]} at {java_home}")
+    java_home, major = resolve_jdk(args.java_home, needed, build)
+    print(f"Using JDK {major} at {java_home}")
 
-    # ProxyPass ships its defaults inside the jar, so seed from those and change only what this
-    # environment needs; the rest of the file is the user's to edit.
     config = run_dir / "config.yml"
-    if not config.exists():
-        config.write_bytes(jar_resource(jar, "config.yml"))
-    patch_yaml(config, [
-        ("proxy", "host", "0.0.0.0"),
-        ("proxy", "port", args.proxy_port),
-        ("destination", "host", "127.0.0.1"),
-        ("destination", "port", args.server_port),
-        ("nethernet", "verify-client-authentication", "false"),
-        (None, "log-packets", "true"),
-        (None, "log-to", "file"),
-    ])
+    config.write_text(CONFIG_TEMPLATE.format(proxy_port=args.proxy_port, server_port=args.server_port),
+                      encoding="utf-8", newline="")
     return {"proxyPort": args.proxy_port, "proxyRunDir": str(run_dir), "proxyJar": str(jar),
             "javaHome": java_home, "javaVersion": needed, "proxyBuild": build, "proxyCodec": codec}
 
 
 def cmd_setup(args):
     if not re.fullmatch(r"\d+(\.\d+){2,3}", args.version):
-        sys.exit(f"Version '{args.version}' does not look like a BDS version (e.g. 1.26.63.1)")
+        sys.exit(f"Version '{args.version}' does not look like a BDS version (e.g. 1.26.70.3)")
     if args.proxy_port == args.server_port:
         sys.exit("--proxy-port and --server-port must differ")
 
@@ -244,7 +250,7 @@ def cmd_setup(args):
     (root / MARKER).write_text("Created by the bds-proxypass skill. Safe to delete.\n")
 
     env = {**setup_bds(args, root, downloads), **setup_proxypass(args, downloads, run_dir)}
-    (root / "env.json").write_text(json.dumps(env, indent=2) + "\n")
+    (root / ENV_FILE).write_text(json.dumps(env, indent=2) + "\n")
 
     print()
     print(f"Environment ready in {root}")
@@ -313,7 +319,7 @@ def cmd_start_proxypass(args):
     cfg = load_env(root)
     # ProxyPass reads config.yml and writes sessions/ relative to the working directory.
     process = subprocess.Popen([str(java_bin(cfg["javaHome"])), "--enable-native-access=ALL-UNNAMED",
-                                "-jar", cfg["proxyJar"]], cwd=cfg["proxyRunDir"])
+                                "-jar", cfg["proxyJar"], "nogui"], cwd=cfg["proxyRunDir"])
     supervise(root, PROXYPASS, process)
 
 
@@ -405,7 +411,7 @@ def main():
         return sub
 
     setup = add("setup", cmd_setup, "download BDS and ProxyPass and configure both")
-    setup.add_argument("--version", default="1.26.63.1", help="BDS version (default: %(default)s)")
+    setup.add_argument("--version", default="1.26.70.3", help="BDS version (default: %(default)s)")
     setup.add_argument("--preview", action="store_true", help="use the preview BDS build")
     setup.add_argument("--proxy-port", type=int, default=19122)
     setup.add_argument("--server-port", type=int, default=19132)
